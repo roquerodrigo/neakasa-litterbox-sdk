@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .cat import Cat, CatGender
+from .cleaning_mode import CleaningMode
 from .daily_statistics import DailyStatistics
 from .device import Device
 from .device_role import DeviceRole
@@ -17,6 +18,7 @@ from .user_info import UserInfo
 __all__ = [
     "Cat",
     "CatGender",
+    "CleaningMode",
     "DailyStatistics",
     "Device",
     "DeviceRole",

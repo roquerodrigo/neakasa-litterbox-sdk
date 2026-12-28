@@ -105,6 +105,7 @@ All I/O methods are coroutines (prefix every call with `await`).
 | `start_level` / `stop_level` | `async (device_name: str) -> None` | Run / cancel the leveling motor — redistributes litter evenly. |
 | `calibrate_sand` | `async (device_name: str, percent: int) -> None` | Tell the device the current physical load is `percent` (1–100) of "full". |
 | `set_auto_clean` | `async (device_name: str, enabled: bool) -> None` | Toggle scheduled auto-cleaning. Preserves the device's existing mode/interval. |
+| `set_cleaning_schedule` | `async (device_name: str, mode: CleaningMode, interval: int) -> None` | Choose when auto-cleaning runs: `SMART` waits `interval` minutes (1–60) after the cat leaves, `CYCLE` cleans every `interval` hours (1–24). Preserves whether auto-cleaning is on. |
 | `set_auto_level` | `async (device_name: str, enabled: bool) -> None` | Toggle automatic litter-leveling after each clean cycle. |
 | `set_silent_mode` | `async (device_name: str, enabled: bool) -> None` | Suppress motor / status sounds while on. |
 | `set_child_lock` | `async (device_name: str, enabled: bool) -> None` | Ignore manual button presses while on. |
@@ -193,7 +194,8 @@ per event type; each is fire-and-forget (no return):
 | Handler | Signature | Fires on |
 |---|---|---|
 | `on_silent_mode` / `on_child_lock` / `on_auto_level` / `on_young_cat_mode` / `on_cleaning_enabled` / `on_cat_present` / `on_needs_cleaning` / `on_bucket_full` | `(device_name: str, value: bool) -> None` | The corresponding `DeviceStatus` bool flipping. |
-| `on_sand_percent` / `on_cat_stay_seconds` | `(device_name: str, value: int) -> None` | The corresponding int changing. |
+| `on_sand_percent` / `on_cat_stay_seconds` / `on_cleaning_interval` | `(device_name: str, value: int) -> None` | The corresponding int changing. |
+| `on_cleaning_mode` | `(device_name: str, value: CleaningMode) -> None` | The mode of auto-cleaning changing. |
 | `on_last_sand_added` / `on_last_action` | `(device_name: str, value: str) -> None` | The string-typed property updating. |
 | `on_operating_state` | `(device_name: str, value: OperatingState) -> None` | The box changes activity (idle / cleaning / restoring / leveling / cat_appears / cleaning_interrupted). |
 | `on_unknown` | `(device_name: str, raw_key: str, raw_value: JsonValue) -> None` | A property the SDK doesn't yet model (raw passthrough). |
@@ -231,6 +233,8 @@ defaults above.
 | `operating_state` | `OperatingState` | Activity: idle / cleaning / restoring / leveling / cat_appears (cat inside) / cleaning_interrupted (cycle paused mid-clean). |
 | `last_sand_added` | `str` | Server-formatted `"YYYY-MM-DD HH:MM:SS"`. |
 | `last_action` | `str` | Device-reported description of its last action. |
+| `cleaning_mode` | `CleaningMode` | When auto-cleaning runs. |
+| `cleaning_interval` | `int \| None` | Minutes after the cat leaves in `SMART`, hours between cleanings in `CYCLE`. |
 | `cleaning_enabled` / `auto_level` / `silent_mode` / `child_lock` / `young_cat_mode` | `bool` | Mode switches. |
 | `wifi_name` / `ip_address` / `mac_address` | `str` | Network diagnostics. |
 | `wifi_rssi` | `int` | Signal strength in dBm (negative). |
@@ -271,6 +275,10 @@ is out of scope.
 **`DeviceRole`** — `IntEnum`: `OWNER = 1`, `SHARED = 2`. The numeric
 values match the server's per-call role filter so the SDK can pass
 them through without conversion.
+
+**`CleaningMode`** — `IntEnum`: `MANUAL = 0`, `SMART = 1`, `CYCLE = 2`, and
+`UNKNOWN = -1` for a code the SDK does not map. Only `SMART` and `CYCLE` can
+be written.
 
 **`CatGender`** — `IntEnum`: `UNKNOWN = 0`, `MALE = 1`, `FEMALE = 2`.
 

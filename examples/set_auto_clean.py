@@ -2,8 +2,8 @@
 
 Picks the first device on the account (override with
 ``NEAKASA_DEVICE_NAME`` in ``.env`` for multi-device accounts). Pass
-``off`` (default ``on``) to disable. The mode / interval already
-configured in the mobile app are preserved. Run with::
+``off`` (default ``on``) to disable. The mode and the interval are
+preserved; ``set_cleaning_schedule.py`` changes them. Run with::
 
     uv run python examples/set_auto_clean.py
     uv run python examples/set_auto_clean.py off
@@ -28,9 +28,11 @@ async def main() -> int:
         await client.set_auto_clean(device_name, enabled)
     except NeakasaError as exc:
         print(f"SDK error: {exc}", file=sys.stderr)
+
         return 1
 
     print(f"Auto-clean {'enabled' if enabled else 'disabled'} on {device_name}.")
+
     return 0
 
 

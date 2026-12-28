@@ -14,6 +14,7 @@ import pytest
 
 from neakasa_litterbox_sdk import (
     DEFAULT_RECONNECT_POLICY,
+    CleaningMode,
     LoginResult,
     OperatingState,
     ReconnectPolicy,
@@ -74,6 +75,7 @@ async def test_start_connects_subscribes_binds(monkeypatch: pytest.MonkeyPatch) 
 
     # Idempotent: a second start is a no-op (transport already set).
     await stream.start()
+
     transport.connect.assert_awaited_once()
 
 
@@ -84,10 +86,12 @@ async def test_stop_disconnects_and_is_idempotent() -> None:
     stream._transport = transport
 
     await stream.stop()
+
     transport.disconnect.assert_awaited_once()
     assert stream._transport is None
 
     await stream.stop()  # already torn down
+
     transport.disconnect.assert_awaited_once()
 
 
@@ -107,6 +111,7 @@ def _patch_transport(monkeypatch: pytest.MonkeyPatch, transport: MagicMock) -> M
     )
     factory = MagicMock(return_value=transport)
     monkeypatch.setattr("neakasa_litterbox_sdk.status_stream.MqttTransport", factory)
+
     return factory
 
 
@@ -117,6 +122,7 @@ def _transport_mock() -> MagicMock:
     transport.subscribe = AsyncMock()
     transport.bind_account = AsyncMock()
     transport.disconnect = AsyncMock()
+
     return transport
 
 
@@ -157,6 +163,7 @@ async def test_run_forever_raises_when_connection_lost(monkeypatch: pytest.Monke
     on_connection_lost(aiomqtt.MqttError("connection lost"))
 
     assert stream._reconnect_task is None
+
     with pytest.raises(TransportError, match="Failed to keep status stream alive"):
         await stream.run_forever()
 
@@ -175,6 +182,7 @@ async def test_run_forever_reraises_transport_error_unwrapped(
 
     with pytest.raises(TransportError) as excinfo:
         await stream.run_forever()
+
     assert excinfo.value is original
 
 
@@ -200,8 +208,10 @@ async def test_context_manager_starts_and_stops(monkeypatch: pytest.MonkeyPatch)
     stop_mock = AsyncMock()
     monkeypatch.setattr(stream, "start", start_mock)
     monkeypatch.setattr(stream, "stop", stop_mock)
+
     async with stream as entered:
         assert entered is stream
+
     start_mock.assert_awaited_once()
     stop_mock.assert_awaited_once()
 
@@ -210,7 +220,9 @@ async def test_handle_message_ignores_non_property_topic() -> None:
     stream = _stream()
     captured: list[object] = []
     stream.on_change(captured.append)
+
     await stream._handle_message("/sys/pk/dn/app/down/event/other", _push({}))
+
     assert captured == []
 
 
@@ -218,7 +230,9 @@ async def test_handle_message_drops_unparsable_payload() -> None:
     stream = _stream()
     captured: list[object] = []
     stream.on_change(captured.append)
+
     await stream._handle_message("/sys/pk/dn/thing/properties", b"not json")
+
     assert captured == []
 
 
@@ -233,6 +247,7 @@ async def test_handle_message_skips_empty_changes() -> None:
     await stream._handle_message(
         "/sys/pk/dn/thing/properties", json.dumps({"params": {}}).encode("utf-8")
     )
+
     assert captured == []
 
 
@@ -242,7 +257,9 @@ async def test_handle_message_dispatches_and_fires_on_change() -> None:
     changes: list[object] = []
     stream.on_silent_mode(lambda d, v: silent.append((d, v)))
     stream.on_change(changes.append)
+
     await stream._handle_message("/sys/pk/dn/thing/properties", _push({"silentMode": {"value": 1}}))
+
     assert silent == [("PB01", True)]
     assert len(changes) == 1
 
@@ -278,6 +295,7 @@ def test_fire_typed_bool_events() -> None:
     stream.on_cat_present(lambda d, v: sink.__setitem__("cat", v))
     stream.on_needs_cleaning(lambda d, v: sink.__setitem__("needs", v))
     stream.on_bucket_full(lambda d, v: sink.__setitem__("bucket", v))
+
     _dispatch(
         stream,
         {
@@ -290,6 +308,7 @@ def test_fire_typed_bool_events() -> None:
             "room_of_bin": {"value": 2},
         },
     )
+
     assert sink == {
         "silent": True,
         "child": False,
@@ -310,6 +329,7 @@ def test_fire_typed_int_str_and_state_events() -> None:
     stream.on_last_sand_added(lambda d, v: sink.__setitem__("added", v))
     stream.on_last_action(lambda d, v: sink.__setitem__("action", v))
     stream.on_operating_state(lambda d, v: sink.__setitem__("state", v))
+
     _dispatch(
         stream,
         {
@@ -320,6 +340,7 @@ def test_fire_typed_int_str_and_state_events() -> None:
             "bucketStatus": {"value": 2},
         },
     )
+
     assert sink["sand"] == 73
     assert sink["stay"] == 12
     assert sink["added"] == "2026-05-31 10:00:00"
@@ -327,12 +348,50 @@ def test_fire_typed_int_str_and_state_events() -> None:
     assert sink["state"] is OperatingState.CLEANING
 
 
+def test_fire_typed_cleaning_schedule() -> None:
+    stream = _stream()
+    sink: dict[str, object] = {}
+    unknown: list[str] = []
+    stream.on_unknown(lambda d, k, v: unknown.append(k))
+    push = {"cleanCfg": {"value": {"cleanType": 2, "cleanParam": 6, "active": 1}}}
+    _dispatch(stream, push)
+    stream.on_cleaning_mode(lambda d, v: sink.__setitem__("mode", v))
+    stream.on_cleaning_interval(lambda d, v: sink.__setitem__("interval", v))
+
+    _dispatch(stream, push)
+
+    assert sink == {"mode": CleaningMode.CYCLE, "interval": 6}
+    assert not unknown
+
+
 def test_fire_typed_unknown_goes_to_on_unknown() -> None:
     stream = _stream()
     unknown: list[tuple[str, str, object]] = []
     stream.on_unknown(lambda d, k, v: unknown.append((d, k, v)))
+
     _dispatch(stream, {"Reboot": {"value": 1}})
+
     assert unknown == [("PB01", "Reboot", 1)]
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("sand_percent", True), ("silent_mode", 1), ("last_action", None), ("cleaning_mode", 1)],
+)
+def test_fire_typed_value_of_another_type_goes_to_on_unknown(key: str, value: object) -> None:
+    stream = _stream()
+    typed: list[object] = []
+    unknown: list[tuple[str, str, object]] = []
+    stream.on_sand_percent(lambda d, v: typed.append(v))
+    stream.on_silent_mode(lambda d, v: typed.append(v))
+    stream.on_last_action(lambda d, v: typed.append(v))
+    stream.on_cleaning_mode(lambda d, v: typed.append(v))
+    stream.on_unknown(lambda d, k, v: unknown.append((d, k, v)))
+
+    stream._fire_typed("PB01", key, value)
+
+    assert unknown == [("PB01", key, value)]
+    assert not typed
 
 
 def test_flatten_skips_non_mapping_entries() -> None:
@@ -342,6 +401,7 @@ def test_flatten_skips_non_mapping_entries() -> None:
     update = StatusUpdate.from_push(
         {"params": {"deviceName": "PB01", "items": {"silentMode": {"value": 1}, "junk": 5}}}
     )
+
     assert update is not None
     assert update.changes == {"silent_mode": True}
 
@@ -426,6 +486,7 @@ async def test_reconnect_gives_up_and_notifies_the_consumer(
 
     assert factory.call_count == 3  # the initial start plus both attempts
     assert stream._transport is None
+
     with pytest.raises(TransportError, match="Failed to reconnect the status stream after 2"):
         await stream.run_forever()
 
@@ -444,6 +505,7 @@ async def test_second_drop_does_not_stack_reconnect_tasks(
     on_connection_lost(aiomqtt.MqttError("connection lost again"))
 
     assert stream._reconnect_task is running
+
     await _drain(stream)
 
 
@@ -459,12 +521,14 @@ async def test_stop_cancels_a_pending_reconnect(monkeypatch: pytest.MonkeyPatch)
     await stream.start()
     factory.call_args.kwargs["on_connection_lost"](aiomqtt.MqttError("connection lost"))
     task = stream._reconnect_task
+
     assert task is not None
 
     await stream.stop()
 
     assert task.cancelled()
     assert stream._reconnect_task is None
+
     await stream.run_forever()  # a deliberate stop is not a failure
 
 
@@ -483,12 +547,15 @@ async def test_drop_while_stopping_is_not_retried(monkeypatch: pytest.MonkeyPatc
 def test_reconnect_policy_rejects_impossible_schedules() -> None:
     with pytest.raises(ValueError, match="max_attempts"):
         ReconnectPolicy(max_attempts=0)
+
     with pytest.raises(ValueError, match="delays"):
         ReconnectPolicy(initial_delay=-1.0)
+
     with pytest.raises(ValueError, match="multiplier"):
         ReconnectPolicy(multiplier=0.5)
 
 
 def test_reconnect_policy_backs_off_up_to_the_ceiling() -> None:
     policy = ReconnectPolicy(initial_delay=1.0, multiplier=2.0, max_delay=5.0)
+
     assert [policy.delay_for(attempt) for attempt in range(1, 5)] == [1.0, 2.0, 4.0, 5.0]

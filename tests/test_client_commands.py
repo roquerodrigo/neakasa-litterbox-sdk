@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from neakasa_litterbox_sdk import (
+    CleaningMode,
     Device,
     DeviceRole,
     LoginResult,
@@ -59,12 +60,15 @@ def _client(monkeypatch: pytest.MonkeyPatch) -> tuple[NeakasaClient, AsyncMock]:
     client._device_index = {"PB01": _device()}
     call_mock = AsyncMock(return_value={"ok": True})
     monkeypatch.setattr(client, "_aliyun_call_authed", call_mock)
+
     return client, call_mock
 
 
 async def test_start_clean_invokes_clean_now_with_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     client, call_mock = _client(monkeypatch)
+
     await client.start_clean("PB01")
+
     call_mock.assert_awaited_once()
     kwargs = call_mock.await_args.kwargs
     assert call_mock.await_args.args[0] == "/thing/service/invoke"
@@ -77,13 +81,17 @@ async def test_start_clean_invokes_clean_now_with_flag(monkeypatch: pytest.Monke
 
 async def test_stop_clean_sends_zero_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     client, call_mock = _client(monkeypatch)
+
     await client.stop_clean("PB01")
+
     assert call_mock.await_args.kwargs["payload"]["args"] == {"bStartClean": 0}
 
 
 async def test_start_level_invokes_sand_leveling(monkeypatch: pytest.MonkeyPatch) -> None:
     client, call_mock = _client(monkeypatch)
+
     await client.start_level("PB01")
+
     payload = call_mock.await_args.kwargs["payload"]
     assert payload["identifier"] == "sandLeveling"
     assert payload["args"] == {"bStartLeveling": 1}
@@ -91,7 +99,9 @@ async def test_start_level_invokes_sand_leveling(monkeypatch: pytest.MonkeyPatch
 
 async def test_stop_level_sends_zero_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     client, call_mock = _client(monkeypatch)
+
     await client.stop_level("PB01")
+
     assert call_mock.await_args.kwargs["payload"]["args"] == {"bStartLeveling": 0}
 
 
@@ -100,7 +110,9 @@ async def test_set_auto_level(
     monkeypatch: pytest.MonkeyPatch, enabled: bool, expected: int
 ) -> None:
     client, call_mock = _client(monkeypatch)
+
     await client.set_auto_level("PB01", enabled)
+
     payload = call_mock.await_args.kwargs["payload"]
     assert call_mock.await_args.args[0] == "/thing/properties/set"
     assert payload["items"] == {"autoLevel": expected}
@@ -111,7 +123,9 @@ async def test_set_silent_mode(
     monkeypatch: pytest.MonkeyPatch, enabled: bool, expected: int
 ) -> None:
     client, call_mock = _client(monkeypatch)
+
     await client.set_silent_mode("PB01", enabled)
+
     assert call_mock.await_args.kwargs["payload"]["items"] == {"silentMode": expected}
 
 
@@ -120,7 +134,9 @@ async def test_set_child_lock(
     monkeypatch: pytest.MonkeyPatch, enabled: bool, expected: int
 ) -> None:
     client, call_mock = _client(monkeypatch)
+
     await client.set_child_lock("PB01", enabled)
+
     assert call_mock.await_args.kwargs["payload"]["items"] == {"childLockOnOff": expected}
 
 
@@ -135,6 +151,7 @@ async def test_set_auto_clean_preserves_existing_mode(monkeypatch: pytest.Monkey
     await client.set_auto_clean("PB01", True)
 
     payload = call_mock.await_args.kwargs["payload"]
+
     assert payload["items"] == {"cleanCfg": {"cleanType": 2, "cleanParam": 7, "active": 1}}
 
 
@@ -145,13 +162,79 @@ async def test_set_auto_clean_disable_sets_active_zero(monkeypatch: pytest.Monke
         "_get_properties",
         AsyncMock(return_value={"cleanCfg": {"value": {"cleanType": 1, "cleanParam": 3}}}),
     )
+
     await client.set_auto_clean("PB01", False)
+
     assert call_mock.await_args.kwargs["payload"]["items"]["cleanCfg"]["active"] == 0
+
+
+@pytest.mark.parametrize("active", [0, 1])
+@pytest.mark.parametrize(
+    ("mode", "interval", "code"),
+    [
+        (CleaningMode.SMART, 1, 1),
+        (CleaningMode.SMART, 60, 1),
+        (CleaningMode.CYCLE, 1, 2),
+        (CleaningMode.CYCLE, 24, 2),
+    ],
+)
+async def test_set_cleaning_schedule_preserves_whether_it_is_on(
+    monkeypatch: pytest.MonkeyPatch, mode: CleaningMode, interval: int, code: int, active: int
+) -> None:
+    client, call_mock = _client(monkeypatch)
+    current = {"cleanCfg": {"value": {"cleanType": 1, "cleanParam": 5, "active": active}}}
+    monkeypatch.setattr(client, "_get_properties", AsyncMock(return_value=current))
+
+    await client.set_cleaning_schedule("PB01", mode, interval)
+
+    assert call_mock.await_args.args[0] == "/thing/properties/set"
+    assert call_mock.await_args.kwargs["payload"]["items"] == {
+        "cleanCfg": {"cleanType": code, "cleanParam": interval, "active": active}
+    }
+
+
+@pytest.mark.parametrize(
+    ("mode", "interval", "message"),
+    [
+        (CleaningMode.SMART, 0, r"interval must be in 1\.\.60"),
+        (CleaningMode.SMART, 61, r"interval must be in 1\.\.60"),
+        (CleaningMode.CYCLE, 0, r"interval must be in 1\.\.24"),
+        (CleaningMode.CYCLE, 25, r"interval must be in 1\.\.24"),
+        (CleaningMode.MANUAL, 1, "mode must be SMART or CYCLE"),
+        (CleaningMode.UNKNOWN, 1, "mode must be SMART or CYCLE"),
+    ],
+)
+async def test_set_cleaning_schedule_refuses_before_any_request(
+    monkeypatch: pytest.MonkeyPatch, mode: CleaningMode, interval: int, message: str
+) -> None:
+    client, call_mock = _client(monkeypatch)
+
+    with pytest.raises(NeakasaError, match=message):
+        await client.set_cleaning_schedule("PB01", mode, interval)
+
+    call_mock.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "properties", [{}, {"cleanCfg": {"value": {"cleanType": 1, "cleanParam": 5}}}]
+)
+async def test_set_cleaning_schedule_never_guesses_whether_it_is_on(
+    monkeypatch: pytest.MonkeyPatch, properties: dict
+) -> None:
+    client, call_mock = _client(monkeypatch)
+    monkeypatch.setattr(client, "_get_properties", AsyncMock(return_value=properties))
+
+    with pytest.raises(NeakasaError, match="did not report whether auto-cleaning is on"):
+        await client.set_cleaning_schedule("PB01", CleaningMode.SMART, 5)
+
+    call_mock.assert_not_awaited()
 
 
 async def test_calibrate_sand_valid(monkeypatch: pytest.MonkeyPatch) -> None:
     client, call_mock = _client(monkeypatch)
+
     await client.calibrate_sand("PB01", 50)
+
     payload = call_mock.await_args.kwargs["payload"]
     assert payload["identifier"] == "sandAdj"
     assert payload["args"] == {"percent": 50}
@@ -162,8 +245,10 @@ async def test_calibrate_sand_out_of_range_raises_client_side(
     monkeypatch: pytest.MonkeyPatch, percent: int
 ) -> None:
     client, call_mock = _client(monkeypatch)
+
     with pytest.raises(NeakasaError, match=r"percent must be in 1\.\.100"):
         await client.calibrate_sand("PB01", percent)
+
     call_mock.assert_not_awaited()
 
 
@@ -174,12 +259,14 @@ async def test_resolve_device_refreshes_index_on_miss(monkeypatch: pytest.Monkey
 
     async def _list() -> list[Device]:
         client._device_index = {"PB99": _device("PB99", "iot-99")}
+
         return list(client._device_index.values())
 
     list_mock = AsyncMock(side_effect=_list)
     monkeypatch.setattr(client, "list_devices", list_mock)
 
     device = await client._resolve_device("PB99")
+
     assert device.iot_id == "iot-99"
     list_mock.assert_awaited_once()
 
@@ -198,6 +285,7 @@ async def test_resolve_device_unknown_raises_after_refresh(
 
 async def test_resolve_role_returns_device_role(monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = _client(monkeypatch)
+
     assert await client._resolve_role("PB01") is DeviceRole.OWNER
 
 

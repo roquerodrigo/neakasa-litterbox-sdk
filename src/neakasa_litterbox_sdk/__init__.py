@@ -15,6 +15,7 @@ from .exceptions import (
 from .models import (
     Cat,
     CatGender,
+    CleaningMode,
     DailyStatistics,
     Device,
     DeviceRole,
@@ -36,6 +37,7 @@ __all__ = [
     "AuthenticationError",
     "Cat",
     "CatGender",
+    "CleaningMode",
     "DailyStatistics",
     "Device",
     "DeviceRole",

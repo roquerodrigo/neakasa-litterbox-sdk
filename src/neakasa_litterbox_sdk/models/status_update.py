@@ -7,10 +7,18 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from ..parsers import parse_cleaning_interval, parse_cleaning_mode
 from .operating_state import OperatingState
 
 if TYPE_CHECKING:
     from ..utils._json import JsonObject, JsonValue
+
+_FLAGS = {
+    "silentMode": "silent_mode",
+    "childLockOnOff": "child_lock",
+    "autoLevel": "auto_level",
+    "youngCatMode": "young_cat_mode",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,12 +55,15 @@ class StatusUpdate:
         params = body.get("params")
         if not isinstance(params, Mapping):
             return None
+
         device_name = params.get("deviceName")
         if not isinstance(device_name, str):
             return None
+
         items = params.get("items")
         if not isinstance(items, Mapping):
             return None
+
         return cls(device_name=device_name, changes=_flatten_changes(items))
 
 
@@ -62,15 +73,10 @@ def _flatten_changes(items: JsonObject) -> dict[str, JsonValue]:
     for key, entry in items.items():
         if not isinstance(entry, Mapping):
             continue
+
         value = entry.get("value")
-        if key == "silentMode":
-            out["silent_mode"] = value == 1
-        elif key == "childLockOnOff":
-            out["child_lock"] = value == 1
-        elif key == "autoLevel":
-            out["auto_level"] = value == 1
-        elif key == "youngCatMode":
-            out["young_cat_mode"] = value == 1
+        if key in _FLAGS:
+            out[_FLAGS[key]] = value == 1
         elif key == "room_of_bin":
             out["bucket_full"] = value != 0
         elif key == "bucketStatus" and isinstance(value, int) and not isinstance(value, bool):
@@ -88,13 +94,21 @@ def _flatten_changes(items: JsonObject) -> dict[str, JsonValue]:
             stay = value.get("stayTime")
             if isinstance(stay, int):
                 out["cat_stay_seconds"] = stay
+
             out["needs_cleaning"] = value.get("needClean") == 1
         elif key == "cleanCfg" and isinstance(value, Mapping):
             out["cleaning_enabled"] = value.get("active") == 1
+            if "cleanType" in value:
+                out["cleaning_mode"] = parse_cleaning_mode(value)
+
+            interval = parse_cleaning_interval(value)
+            if interval is not None:
+                out["cleaning_interval"] = interval
         else:
             # Pass unmapped properties through verbatim. Keeps new
             # server-side fields visible without requiring an SDK
             # release; consumers can read them under the same camelCase
             # name the wire uses.
             out[key] = value
+
     return out

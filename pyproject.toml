@@ -114,10 +114,9 @@ fixture-parentheses = false
 max-args = 8
 
 [tool.ruff.lint.per-file-ignores]
-# Both functions are flat dispatch tables over the wire's property names:
-# the branch count *is* the mapping, and splitting it hides it.
+# A flat dispatch over the property names: the branch count *is* the
+# mapping, and splitting it hides it.
 "src/neakasa_litterbox_sdk/models/status_update.py" = ["C901", "PLR0912"]
-"src/neakasa_litterbox_sdk/status_stream.py" = ["C901", "PLR0911", "PLR0912"]
 # The JSON boundary answers malformed input and a non-object top level with
 # the same ValueError, so callers need to catch only one type.
 "src/neakasa_litterbox_sdk/utils/_json.py" = ["TRY004"]

@@ -17,12 +17,12 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Self, cast
 
 from .aliyun.mqtt_auth import derive_mqtt_credentials
 from .aliyun.mqtt_transport import MqttTransport
 from .exceptions import TransportError
-from .models import OperatingState, StatusUpdate
+from .models import CleaningMode, OperatingState, StatusUpdate
 from .reconnect_policy import DEFAULT_RECONNECT_POLICY
 from .utils._json import JsonValue, loads
 
@@ -39,9 +39,32 @@ log: logging.Logger = logging.getLogger("neakasa_litterbox_sdk.status_stream")
 type OnBoolEvent = Callable[[str, bool], None]
 type OnIntEvent = Callable[[str, int], None]
 type OnStrEvent = Callable[[str, str], None]
+type OnCleaningModeEvent = Callable[[str, CleaningMode], None]
 type OnOperatingStateEvent = Callable[[str, OperatingState], None]
 type OnUnknownEvent = Callable[[str, str, JsonValue], None]
 type OnAnyEvent = Callable[[StatusUpdate], None]
+type _OnTypedEvent = (
+    OnBoolEvent | OnIntEvent | OnStrEvent | OnCleaningModeEvent | OnOperatingStateEvent
+)
+type _OnValueEvent = Callable[[str, JsonValue], None]
+
+_EVENT_TYPES: dict[str, type[bool | int | str]] = {
+    "silent_mode": bool,
+    "child_lock": bool,
+    "auto_level": bool,
+    "young_cat_mode": bool,
+    "cleaning_enabled": bool,
+    "cleaning_mode": CleaningMode,
+    "cleaning_interval": int,
+    "cat_present": bool,
+    "needs_cleaning": bool,
+    "bucket_full": bool,
+    "operating_state": OperatingState,
+    "sand_percent": int,
+    "cat_stay_seconds": int,
+    "last_sand_added": str,
+    "last_action": str,
+}
 
 
 class StatusStream:
@@ -93,29 +116,20 @@ class StatusStream:
         self._ca_certs = ca_certs
         self._tls_context = tls_context
         self._reconnect_policy = reconnect
+
         self._transport: MqttTransport | None = None
         self._reconnect_task: asyncio.Task[None] | None = None
         self._stopping = False
         self._stop_event = asyncio.Event()
         self._connection_error: Exception | None = None
-        self._on_silent_mode: OnBoolEvent | None = None
-        self._on_child_lock: OnBoolEvent | None = None
-        self._on_auto_level: OnBoolEvent | None = None
-        self._on_young_cat_mode: OnBoolEvent | None = None
-        self._on_cleaning_enabled: OnBoolEvent | None = None
-        self._on_cat_present: OnBoolEvent | None = None
-        self._on_needs_cleaning: OnBoolEvent | None = None
-        self._on_bucket_full: OnBoolEvent | None = None
-        self._on_operating_state: OnOperatingStateEvent | None = None
-        self._on_sand_percent: OnIntEvent | None = None
-        self._on_cat_stay_seconds: OnIntEvent | None = None
-        self._on_last_sand_added: OnStrEvent | None = None
-        self._on_last_action: OnStrEvent | None = None
+
+        self._handlers: dict[str, _OnValueEvent] = {}
         self._on_unknown: OnUnknownEvent | None = None
         self._on_change: OnAnyEvent | None = None
 
     async def __aenter__(self) -> Self:
         await self.start()
+
         return self
 
     async def __aexit__(
@@ -134,6 +148,7 @@ class StatusStream:
         """
         if self._transport is not None:
             return
+
         self._stopping = False
         self._transport = await self._open_transport()
         self._connection_error = None
@@ -144,11 +159,13 @@ class StatusStream:
         """Tear down the MQTT session and any pending reconnect. Idempotent."""
         if self._transport is None and self._reconnect_task is None:
             return
+
         self._stopping = True
         await self._cancel_reconnect()
         transport, self._transport = self._transport, None
         if transport is not None:
             await transport.disconnect()
+
         self._stop_event.set()
         log.info("Status stream stopped")
 
@@ -163,8 +180,10 @@ class StatusStream:
         error = self._connection_error
         if error is None:
             return
+
         if isinstance(error, TransportError):
             raise error
+
         raise TransportError(f"Failed to keep status stream alive: {error}") from error
 
     async def _open_transport(self) -> MqttTransport:
@@ -184,6 +203,7 @@ class StatusStream:
         except BaseException:
             await transport.disconnect()
             raise
+
         return transport
 
     def _handle_connection_lost(self, exc: Exception) -> None:
@@ -191,9 +211,12 @@ class StatusStream:
         log.warning("Status stream connection lost: %s", exc)
         if self._reconnect_policy is None or self._stopping:
             self._report_failure(exc)
+
             return
+
         if self._reconnect_task is not None and not self._reconnect_task.done():
             return
+
         self._reconnect_task = asyncio.create_task(self._reconnect(self._reconnect_policy, exc))
 
     async def _reconnect(self, policy: ReconnectPolicy, cause: Exception) -> None:
@@ -201,6 +224,7 @@ class StatusStream:
         dead, self._transport = self._transport, None
         if dead is not None:
             await dead.disconnect()
+
         for attempt in range(1, policy.max_attempts + 1):
             await asyncio.sleep(policy.delay_for(attempt))
             try:
@@ -214,8 +238,11 @@ class StatusStream:
                     exc,
                 )
                 continue
+
             log.info("Status stream reconnected after %d attempt(s)", attempt)
+
             return
+
         self._report_failure(
             TransportError(
                 f"Failed to reconnect the status stream after "
@@ -228,6 +255,7 @@ class StatusStream:
         task, self._reconnect_task = self._reconnect_task, None
         if task is None:
             return
+
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
@@ -239,35 +267,43 @@ class StatusStream:
 
     def on_silent_mode(self, fn: OnBoolEvent) -> None:
         """Register a ``(device_name, enabled)`` handler for silent-mode toggles."""
-        self._on_silent_mode = fn
+        self._register("silent_mode", fn)
 
     def on_child_lock(self, fn: OnBoolEvent) -> None:
         """Register a ``(device_name, enabled)`` handler for child-lock toggles."""
-        self._on_child_lock = fn
+        self._register("child_lock", fn)
 
     def on_auto_level(self, fn: OnBoolEvent) -> None:
         """Register a ``(device_name, enabled)`` handler for auto-level toggles."""
-        self._on_auto_level = fn
+        self._register("auto_level", fn)
 
     def on_young_cat_mode(self, fn: OnBoolEvent) -> None:
         """Register a ``(device_name, enabled)`` handler for kitten-mode toggles."""
-        self._on_young_cat_mode = fn
+        self._register("young_cat_mode", fn)
 
     def on_cleaning_enabled(self, fn: OnBoolEvent) -> None:
         """Register a ``(device_name, enabled)`` handler for scheduled-cleaning toggles."""
-        self._on_cleaning_enabled = fn
+        self._register("cleaning_enabled", fn)
+
+    def on_cleaning_mode(self, fn: OnCleaningModeEvent) -> None:
+        """Register a ``(device_name, mode)`` handler for the scheduled-cleaning mode."""
+        self._register("cleaning_mode", fn)
+
+    def on_cleaning_interval(self, fn: OnIntEvent) -> None:
+        """Register a ``(device_name, interval)`` handler, in the unit of the mode."""
+        self._register("cleaning_interval", fn)
 
     def on_cat_present(self, fn: OnBoolEvent) -> None:
         """Register a ``(device_name, present)`` handler for cats entering or leaving."""
-        self._on_cat_present = fn
+        self._register("cat_present", fn)
 
     def on_needs_cleaning(self, fn: OnBoolEvent) -> None:
         """Register a ``(device_name, needs_cleaning)`` handler for pending-clean flags."""
-        self._on_needs_cleaning = fn
+        self._register("needs_cleaning", fn)
 
     def on_bucket_full(self, fn: OnBoolEvent) -> None:
         """Register a ``(device_name, full)`` handler for waste-bin status flips."""
-        self._on_bucket_full = fn
+        self._register("bucket_full", fn)
 
     def on_operating_state(self, fn: OnOperatingStateEvent) -> None:
         """Register a ``(device_name, state)`` handler for activity changes.
@@ -276,23 +312,23 @@ class StatusStream:
         restoring / leveling / cat_appears); unrecognised codes arrive as
         :attr:`OperatingState.UNKNOWN`.
         """
-        self._on_operating_state = fn
+        self._register("operating_state", fn)
 
     def on_sand_percent(self, fn: OnIntEvent) -> None:
         """Register a ``(device_name, percent_0_to_100)`` handler for litter-level updates."""
-        self._on_sand_percent = fn
+        self._register("sand_percent", fn)
 
     def on_cat_stay_seconds(self, fn: OnIntEvent) -> None:
         """Register a ``(device_name, seconds)`` handler fired while a cat is present."""
-        self._on_cat_stay_seconds = fn
+        self._register("cat_stay_seconds", fn)
 
     def on_last_sand_added(self, fn: OnStrEvent) -> None:
         """Register a ``(device_name, "YYYY-MM-DD HH:MM:SS")`` handler for refills."""
-        self._on_last_sand_added = fn
+        self._register("last_sand_added", fn)
 
     def on_last_action(self, fn: OnStrEvent) -> None:
         """Register a ``(device_name, action)`` handler for device-reported actions."""
-        self._on_last_action = fn
+        self._register("last_action", fn)
 
     def on_unknown(self, fn: OnUnknownEvent) -> None:
         """Register a ``(device_name, raw_key, raw_value)`` handler for unmapped properties.
@@ -314,15 +350,20 @@ class StatusStream:
     async def _handle_message(self, topic: str, payload: bytes) -> None:
         if "/thing/properties" not in topic:
             log.debug("Non-property push on %s: %s", topic, payload[:200])
+
             return
+
         try:
             body = loads(payload)
         except ValueError:
             log.warning("Dropping unparsable push on %s", topic)
+
             return
+
         update = StatusUpdate.from_push(body)
         if update is None or not update.changes:
             return
+
         try:
             self._dispatch(update)
         except Exception:
@@ -333,62 +374,36 @@ class StatusStream:
         device_name = update.device_name
         for key, value in update.changes.items():
             self._fire_typed(device_name, key, value)
+
         if self._on_change is not None:
             self._on_change(update)
 
+    def _register(self, key: str, fn: _OnTypedEvent) -> None:
+        """Keep the handler of one property."""
+        # ``_fire_typed`` only hands over values of the type ``_EVENT_TYPES`` names.
+        self._handlers[key] = cast("_OnValueEvent", fn)
+
     def _fire_typed(self, device_name: str, key: str, value: JsonValue) -> None:
         """Dispatch a single ``(key, value)`` to its typed handler, or to on_unknown."""
-        if key == "silent_mode" and isinstance(value, bool):
-            if self._on_silent_mode is not None:
-                self._on_silent_mode(device_name, value)
+        if not _has_event_type(key, value):
+            if self._on_unknown is not None:
+                self._on_unknown(device_name, key, value)
+
             return
-        if key == "child_lock" and isinstance(value, bool):
-            if self._on_child_lock is not None:
-                self._on_child_lock(device_name, value)
-            return
-        if key == "auto_level" and isinstance(value, bool):
-            if self._on_auto_level is not None:
-                self._on_auto_level(device_name, value)
-            return
-        if key == "young_cat_mode" and isinstance(value, bool):
-            if self._on_young_cat_mode is not None:
-                self._on_young_cat_mode(device_name, value)
-            return
-        if key == "cleaning_enabled" and isinstance(value, bool):
-            if self._on_cleaning_enabled is not None:
-                self._on_cleaning_enabled(device_name, value)
-            return
-        if key == "cat_present" and isinstance(value, bool):
-            if self._on_cat_present is not None:
-                self._on_cat_present(device_name, value)
-            return
-        if key == "needs_cleaning" and isinstance(value, bool):
-            if self._on_needs_cleaning is not None:
-                self._on_needs_cleaning(device_name, value)
-            return
-        if key == "bucket_full" and isinstance(value, bool):
-            if self._on_bucket_full is not None:
-                self._on_bucket_full(device_name, value)
-            return
-        if key == "operating_state" and isinstance(value, OperatingState):
-            if self._on_operating_state is not None:
-                self._on_operating_state(device_name, value)
-            return
-        if key == "sand_percent" and isinstance(value, int) and not isinstance(value, bool):
-            if self._on_sand_percent is not None:
-                self._on_sand_percent(device_name, value)
-            return
-        if key == "cat_stay_seconds" and isinstance(value, int) and not isinstance(value, bool):
-            if self._on_cat_stay_seconds is not None:
-                self._on_cat_stay_seconds(device_name, value)
-            return
-        if key == "last_sand_added" and isinstance(value, str):
-            if self._on_last_sand_added is not None:
-                self._on_last_sand_added(device_name, value)
-            return
-        if key == "last_action" and isinstance(value, str):
-            if self._on_last_action is not None:
-                self._on_last_action(device_name, value)
-            return
-        if self._on_unknown is not None:
-            self._on_unknown(device_name, key, value)
+
+        handler = self._handlers.get(key)
+        if handler is not None:
+            handler(device_name, value)
+
+
+def _has_event_type(key: str, value: JsonValue) -> bool:
+    """Tell whether ``value`` is what the handler of ``key`` takes."""
+    expected = _EVENT_TYPES.get(key)
+    if expected is None:
+        return False
+
+    # A bool is an int in Python, but never a percentage or a duration.
+    if isinstance(value, bool):
+        return expected is bool
+
+    return isinstance(value, expected)
