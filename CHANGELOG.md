@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.6](https://github.com/roquerodrigo/neakasa-litterbox-sdk/compare/v0.2.5...v0.2.6) (2026-12-28)
+
+### New features
+
+- The automatic cleaning mode and interval can now be read from device status and status events, and changed with set_cleaning_schedule. ([#80](https://github.com/roquerodrigo/neakasa-litterbox-sdk/pull/80))
+
 ## [0.2.5](https://github.com/roquerodrigo/neakasa-litterbox-sdk/compare/v0.2.4...v0.2.5) (2026-11-26)
 
 Adds reporting of interrupted cleaning cycles, a dedicated GatewayTimeoutError for cloud timeouts, and clearer error messages.
