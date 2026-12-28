@@ -24,6 +24,8 @@ async def main() -> int:
             stream.on_child_lock(lambda dn, on: print(f"[{dn}] child_lock={on}"))
             stream.on_auto_level(lambda dn, on: print(f"[{dn}] auto_level={on}"))
             stream.on_cleaning_enabled(lambda dn, on: print(f"[{dn}] auto_clean={on}"))
+            stream.on_cleaning_mode(lambda dn, m: print(f"[{dn}] cleaning_mode={m.name}"))
+            stream.on_cleaning_interval(lambda dn, i: print(f"[{dn}] cleaning_interval={i}"))
             stream.on_sand_percent(lambda dn, pct: print(f"[{dn}] sand_percent={pct}%"))
             stream.on_cat_present(lambda dn, p: print(f"[{dn}] cat_present={p}"))
             stream.on_needs_cleaning(lambda dn, n: print(f"[{dn}] needs_cleaning={n}"))
@@ -35,7 +37,9 @@ async def main() -> int:
             await stream.run_forever()
     except NeakasaError as exc:
         print(f"SDK error: {exc}", file=sys.stderr)
+
         return 1
+
     return 0
 
 

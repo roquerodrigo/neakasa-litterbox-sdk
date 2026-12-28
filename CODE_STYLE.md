@@ -144,6 +144,7 @@ The SDK ships a `py.typed` marker so downstream consumers get type info.
 - Anything imported in the package `__init__.py` is the public contract:
   `NeakasaClient`, `StatusStream`, the models (`LoginResult`, `UserInfo`,
   `Device`, `DeviceRole`, `DeviceStatus`, `StatusUpdate`, `OperatingState`,
+  `CleaningMode`,
   `Cat`, `CatGender`, `ToiletRecord`, `RecordType`, `DailyStatistics`,
   `Region`) and the exception hierarchy (`NeakasaError`, `ApiError`,
   `AuthenticationError`, `SessionExpiredError`, `InvalidCredentialsError`,

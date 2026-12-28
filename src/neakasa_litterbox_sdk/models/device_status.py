@@ -6,11 +6,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ..parsers import parse_cleaning_interval, parse_cleaning_mode
 from ..utils._json import get_int, get_str
 from .operating_state import OperatingState
 
 if TYPE_CHECKING:
     from ..utils._json import JsonObject, JsonValue
+    from .cleaning_mode import CleaningMode
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +29,9 @@ class DeviceStatus:
     "Last cleaned at" is not on this readback — query
     :meth:`NeakasaClient.get_toilet_records` and filter by
     ``record_type == RecordType.CLEAN_CYCLE`` instead.
+
+    ``cleaning_interval`` is in the unit of ``cleaning_mode``: minutes in
+    ``SMART``, hours in ``CYCLE``. It is ``None`` when the device leaves it out.
     """
 
     sand_percent: int
@@ -37,6 +42,8 @@ class DeviceStatus:
     operating_state: OperatingState
     last_sand_added: str
     cleaning_enabled: bool
+    cleaning_mode: CleaningMode
+    cleaning_interval: int | None
     auto_level: bool
     silent_mode: bool
     child_lock: bool
@@ -58,6 +65,7 @@ class DeviceStatus:
         clean_cfg = _property_object(raw, "cleanCfg")
         network = _property_object(raw, "NetWorkStatus")
         version = _property_object(raw, "DeviceVer")
+
         return cls(
             sand_percent=get_int(sand, "percent"),
             cat_present=get_int(cat_left, "kitten") == 1,
@@ -71,6 +79,8 @@ class DeviceStatus:
             operating_state=OperatingState.from_code(_property_int(raw, "bucketStatus")),
             last_sand_added=_property_str(raw, "latestAddSandTime"),
             cleaning_enabled=get_int(clean_cfg, "active") == 1,
+            cleaning_mode=parse_cleaning_mode(clean_cfg),
+            cleaning_interval=parse_cleaning_interval(clean_cfg),
             auto_level=_property_int(raw, "autoLevel") == 1,
             silent_mode=_property_int(raw, "silentMode") == 1,
             child_lock=_property_int(raw, "childLockOnOff") == 1,
@@ -91,12 +101,14 @@ def _property_value(raw: JsonObject, key: str) -> JsonValue:
     entry = raw.get(key)
     if not isinstance(entry, Mapping):
         return None
+
     return entry.get("value")
 
 
 def _property_object(raw: JsonObject, key: str) -> JsonObject:
     """Return ``raw[key]["value"]`` narrowed to a JSON object (``{}`` if absent)."""
     value = _property_value(raw, key)
+
     return value if isinstance(value, Mapping) else {}
 
 
@@ -108,10 +120,12 @@ def _property_int(raw: JsonObject, key: str) -> int:
             return int(value) if isinstance(value, str) else 0
         except ValueError:
             return 0
+
     return value
 
 
 def _property_str(raw: JsonObject, key: str) -> str:
     """Return ``raw[key]["value"]`` narrowed to str (``""`` if absent)."""
     value = _property_value(raw, key)
+
     return value if isinstance(value, str) else ""

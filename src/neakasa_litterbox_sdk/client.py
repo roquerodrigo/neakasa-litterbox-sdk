@@ -28,6 +28,7 @@ from .exceptions.gateway_timeout import GATEWAY_TIMEOUT_CODES
 from .exceptions.session import SESSION_EXPIRED_CODES
 from .models import (
     Cat,
+    CleaningMode,
     DailyStatistics,
     Device,
     DeviceRole,
@@ -38,7 +39,7 @@ from .models import (
 )
 from .reconnect_policy import DEFAULT_RECONNECT_POLICY
 from .status_stream import StatusStream
-from .utils._json import get_int, get_str
+from .utils._json import get_int, get_optional_int, get_str
 
 if TYPE_CHECKING:
     import ssl
@@ -51,6 +52,7 @@ log: logging.Logger = logging.getLogger("neakasa_litterbox_sdk.client")
 
 _PRODUCT_ID = "a123nCqsrQm3vEbt"
 _MAX_SAND_PERCENT = 100
+_MAX_CLEANING_INTERVAL = {CleaningMode.SMART: 60, CleaningMode.CYCLE: 24}
 _AREA_CODE = "1"
 
 
@@ -81,9 +83,11 @@ class NeakasaClient:
         self._password = password
         self._region = region
         self._language = language
+
         self._transport = HttpTransport(timeout=timeout)
         self._aliyun = AliyunTransport(timeout=timeout)
         self._aliyun_host = GATEWAY_HOST_US
+
         self._login_result: LoginResult | None = None
         self._device_index: dict[str, Device] = {}
 
@@ -137,10 +141,13 @@ class NeakasaClient:
         previous, self._login_result = self._login_result, cached
         if self._login_result is not None:
             self._aliyun_host = self._login_result.iot_host
+
         if self._login_result is None:
             await self._login_rest(previous)
+
         if not self._require_session().iot_token:
             await self._authenticate_aliyun()
+
         return self._require_session()
 
     async def _login_rest(self, previous: LoginResult | None = None) -> LoginResult:
@@ -161,6 +168,7 @@ class NeakasaClient:
         result = LoginResult.from_json(login_data).with_region_of(previous)
         self._login_result = result
         log.info("Logged in as %s (region=%s)", self._email, self._region.name)
+
         return result
 
     async def get_toilet_records(
@@ -186,6 +194,7 @@ class NeakasaClient:
             },
             context="get toilet records",
         )
+
         return ToiletRecord.list_from_response(data)
 
     async def get_toilet_statistics(
@@ -214,6 +223,7 @@ class NeakasaClient:
             },
             context="get toilet statistics",
         )
+
         return DailyStatistics.list_from_response(data)
 
     async def list_cats(self, device_name: str) -> list[Cat]:
@@ -230,6 +240,7 @@ class NeakasaClient:
             },
             context="list cats",
         )
+
         return Cat.list_from_response(data)
 
     async def set_cat_weight(
@@ -254,10 +265,13 @@ class NeakasaClient:
         """
         if isinstance(cat_id, bool) or cat_id <= 0:
             raise NeakasaError("Failed to set cat weight: cat_id must be positive")
+
         if isinstance(weight, bool) or not math.isfinite(weight) or weight <= 0:
             raise NeakasaError("Failed to set cat weight: weight must be finite and positive")
+
         if unit not in ("kg", "lb"):
             raise NeakasaError("Failed to set cat weight: unit must be 'kg' or 'lb'")
+
         await self._authenticated_post(
             "/catbox/cat/update",
             {
@@ -290,6 +304,7 @@ class NeakasaClient:
             ),
             language=self._language,
         )
+
         return _unwrap_envelope(envelope, context=context, auth=True)
 
     async def _authenticated_get(
@@ -315,6 +330,7 @@ class NeakasaClient:
             ),
             language=self._language,
         )
+
         return _unwrap_envelope(envelope, context=context, auth=True)
 
     async def _aliyun_call_authed(
@@ -351,7 +367,9 @@ class NeakasaClient:
                     log.info("Aliyun session expired on %s; refreshing iotToken", context)
                     await self._refresh_iot_session()
                     continue
+
                 raise
+
         # Unreachable — the loop body either returns, raises, or continues
         # exactly once (attempt 0 -> continue, attempt 1 -> return/raise).
         raise NeakasaError("Internal: aliyun retry loop exhausted")  # pragma: no cover
@@ -362,6 +380,7 @@ class NeakasaClient:
             raise NeakasaError(
                 "Failed to call endpoint: not authenticated, call login(cached=...) first",
             )
+
         return self._login_result
 
     async def list_devices(self) -> list[Device]:
@@ -383,6 +402,7 @@ class NeakasaClient:
         )
         devices = Device.list_from_response(data)
         self._device_index = {d.device_name: d for d in devices}
+
         return devices
 
     async def get_status(self, device_name: str) -> DeviceStatus:
@@ -436,6 +456,7 @@ class NeakasaClient:
         Requires that :meth:`login` has been called first.
         """
         session = self._require_session()
+
         return StatusStream(
             self._aliyun,
             session,
@@ -447,6 +468,7 @@ class NeakasaClient:
     async def _get_properties(self, device_name: str) -> JsonObject:
         """Return the raw ``data`` map from ``/thing/properties/get``."""
         device = await self._resolve_device(device_name)
+
         return _expect_object(
             await self._aliyun_call_authed(
                 "/thing/properties/get",
@@ -507,21 +529,62 @@ class NeakasaClient:
 
         Preserves the existing ``cleanType`` / ``cleanParam`` (mode +
         interval) by reading them back first; only the ``active`` flag
-        flips. Use the official app to configure those values for now —
-        the SDK doesn't expose them as inputs.
+        flips. :meth:`set_cleaning_schedule` changes the other two.
         """
-        properties = await self._get_properties(device_name)
-        clean_cfg = _expect_object(
-            properties.get("cleanCfg", {}),
-            context="set auto clean",
-        )
-        value = _expect_object(clean_cfg.get("value", {}), context="set auto clean")
+        value = await self._get_cleaning_configuration(device_name, context="set auto clean")
         new_cfg: dict[str, int] = {
             "cleanType": get_int(value, "cleanType"),
             "cleanParam": get_int(value, "cleanParam"),
             "active": 1 if enabled else 0,
         }
         await self._set_property(device_name, "cleanCfg", new_cfg, context="set auto clean")
+
+    async def set_cleaning_schedule(
+        self, device_name: str, mode: CleaningMode, interval: int
+    ) -> None:
+        """Choose when the device cleans on its own.
+
+        ``interval`` is the wait in minutes after the cat leaves (1-60) in
+        :attr:`CleaningMode.SMART`, and the hours between two cleanings
+        (1-24) in :attr:`CleaningMode.CYCLE`. Whether auto-cleaning is on
+        stays as it is, read back first, since the three travel in one
+        property.
+        """
+        longest = _MAX_CLEANING_INTERVAL.get(mode)
+        if longest is None:
+            raise NeakasaError(
+                f"Failed to set cleaning schedule: mode must be SMART or CYCLE, got {mode!r}",
+            )
+
+        if not 1 <= interval <= longest:
+            raise NeakasaError(
+                f"Failed to set cleaning schedule: interval must be in 1..{longest}, "
+                f"got {interval}",
+            )
+
+        current = await self._get_cleaning_configuration(
+            device_name, context="set cleaning schedule"
+        )
+        active = get_optional_int(current, "active")
+        if active is None:
+            raise NeakasaError(
+                "Failed to set cleaning schedule: the device did not report "
+                "whether auto-cleaning is on",
+            )
+
+        await self._set_property(
+            device_name,
+            "cleanCfg",
+            {"cleanType": mode.value, "cleanParam": interval, "active": active},
+            context="set cleaning schedule",
+        )
+
+    async def _get_cleaning_configuration(self, device_name: str, *, context: str) -> JsonObject:
+        """Return the current ``cleanCfg`` of the device."""
+        properties = await self._get_properties(device_name)
+        clean_cfg = _expect_object(properties.get("cleanCfg", {}), context=context)
+
+        return _expect_object(clean_cfg.get("value", {}), context=context)
 
     async def set_auto_level(self, device_name: str, enabled: bool) -> None:
         """Toggle automatic litter-leveling after each clean cycle."""
@@ -560,6 +623,7 @@ class NeakasaClient:
                 f"Failed to calibrate sand: percent must be in 1..{_MAX_SAND_PERCENT}, "
                 f"got {percent}",
             )
+
         await self._invoke_service(
             device_name,
             identifier="sandAdj",
@@ -611,10 +675,12 @@ class NeakasaClient:
         """Return the cached :class:`Device`, refreshing the index on a miss."""
         if device_name not in self._device_index:
             await self.list_devices()
+
         if device_name not in self._device_index:
             raise NeakasaError(
                 f"Failed to resolve device: '{device_name}' is not registered on this account",
             )
+
         return self._device_index[device_name]
 
     async def _refresh_iot_session(self) -> None:
@@ -656,6 +722,7 @@ class NeakasaClient:
             iot_session.oa_gateway_endpoint,
         )
         log.debug("IoT session established for %s via host %s", self._email, self._aliyun_host)
+
         return iot_session.iot_token
 
     def _require_iot_session(self) -> str:
@@ -665,6 +732,7 @@ class NeakasaClient:
             raise NeakasaError(
                 "Failed to call endpoint: IoT session not established, call login() first",
             )
+
         return session.iot_token
 
     def _build_login_params(self) -> dict[str, str]:
@@ -700,6 +768,7 @@ def _unwrap_envelope(envelope: JsonObject, *, context: str, auth: bool = False) 
             code=code,
             server_message=message or None,
         )
+
     return envelope.get("data")
 
 
@@ -721,6 +790,7 @@ def _unwrap_aliyun(envelope: JsonObject, *, context: str) -> JsonValue:
             code=code,
             server_message=message or None,
         )
+
     return envelope.get("data")
 
 
@@ -728,14 +798,17 @@ def _aliyun_error_class_for(code: int) -> type[ApiError]:
     """Pick the most specific exception subclass for an Aliyun gateway ``code``."""
     if code in _ALIYUN_SESSION_EXPIRED_CODES:
         return SessionExpiredError
+
     if code in GATEWAY_TIMEOUT_CODES:
         return GatewayTimeoutError
+
     return ApiError
 
 
 def _server_error_text(context: str, code: int, server_message: str) -> str:
     """Describe a rejected call, quoting the server's own message when it sent one."""
     text = f"Failed to {context}: server returned code {code}"
+
     return f"{text} ({server_message})" if server_message else text
 
 
@@ -743,8 +816,10 @@ def _error_class_for(code: int) -> type[ApiError]:
     """Pick the most specific exception subclass for an auth-shaped ``code``."""
     if code in SESSION_EXPIRED_CODES:
         return SessionExpiredError
+
     if code in INVALID_CREDENTIALS_CODES:
         return InvalidCredentialsError
+
     return AuthenticationError
 
 
@@ -752,6 +827,7 @@ def _expect_object(value: JsonValue, *, context: str) -> JsonObject:
     """Narrow a ``JsonValue`` to a JSON object or raise on a shape mismatch."""
     if isinstance(value, Mapping):
         return value
+
     raise ApiError(
         f"Failed to {context}: expected object in response, got {type(value).__name__}",
         code=-1,

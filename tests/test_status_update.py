@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from neakasa_litterbox_sdk import OperatingState
+from neakasa_litterbox_sdk import CleaningMode, OperatingState
 from neakasa_litterbox_sdk.models.status_update import StatusUpdate
 
 
@@ -28,6 +28,7 @@ def test_known_property_mapping_is_snake_case() -> None:
             }
         }
     )
+
     assert update is not None
     assert update.device_name == "PB01"
     assert update.changes == {
@@ -38,7 +39,18 @@ def test_known_property_mapping_is_snake_case() -> None:
         "cat_stay_seconds": 42,
         "needs_cleaning": True,
         "cleaning_enabled": True,
+        "cleaning_mode": CleaningMode.SMART,
+        "cleaning_interval": 5,
     }
+
+
+def test_partial_clean_cfg_reports_only_what_it_carries() -> None:
+    update = StatusUpdate.from_push(
+        {"params": {"deviceName": "PB01", "items": {"cleanCfg": {"value": {"active": 0}}}}}
+    )
+
+    assert update is not None
+    assert update.changes == {"cleaning_enabled": False}
 
 
 def test_room_of_bin_maps_to_bucket_full() -> None:
@@ -49,6 +61,7 @@ def test_room_of_bin_maps_to_bucket_full() -> None:
     empty = StatusUpdate.from_push(
         {"params": {"deviceName": "PB01", "items": {"room_of_bin": {"time": 1, "value": 0}}}}
     )
+
     assert full is not None
     assert empty is not None
     assert full.changes == {"bucket_full": True}
@@ -60,6 +73,7 @@ def test_bucket_status_maps_to_operating_state() -> None:
     cleaning = StatusUpdate.from_push(
         {"params": {"deviceName": "PB01", "items": {"bucketStatus": {"time": 1, "value": 2}}}}
     )
+
     assert cleaning is not None
     assert cleaning.changes == {"operating_state": OperatingState.CLEANING}
 
@@ -78,6 +92,7 @@ def test_unknown_property_passes_through_under_camelcase() -> None:
             }
         }
     )
+
     assert update is not None
     assert update.changes["silent_mode"] is True
     assert update.changes["futureProp"] == 99

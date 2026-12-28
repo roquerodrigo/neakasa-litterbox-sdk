@@ -24,6 +24,7 @@ async def main() -> int:
         status = await client.get_status(device_name)
     except NeakasaError as exc:
         print(f"SDK error: {exc}", file=sys.stderr)
+
         return 1
 
     print(f"Status of {device_name}:")
@@ -36,6 +37,7 @@ async def main() -> int:
     print(f"  last_sand_added  = {status.last_sand_added!r}")
     print(f"  last_action      = {status.last_action!r}")
     print(f"  cleaning_enabled = {status.cleaning_enabled}")
+    print(f"  cleaning_mode    = {status.cleaning_mode.name} / {status.cleaning_interval}")
     print(f"  auto_level       = {status.auto_level}")
     print(f"  silent_mode      = {status.silent_mode}")
     print(f"  child_lock       = {status.child_lock}")
@@ -43,6 +45,7 @@ async def main() -> int:
     print(f"  wifi             = {status.wifi_name!r}  rssi={status.wifi_rssi}dBm")
     print(f"  ip / mac         = {status.ip_address} / {status.mac_address}")
     print(f"  firmware / hw    = {status.firmware_version} / {status.hardware_version}")
+
     return 0
 
 
